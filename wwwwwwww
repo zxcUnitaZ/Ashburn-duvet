@@ -1,0 +1,166 @@
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+public class ObjectBrushWindow : EditorWindow
+{
+    public GameObject[] prefabs;
+    public Transform parentContainer;
+    public LayerMask paintLayerMask = ~0;
+
+    public float brushRadius = 1.5f;
+    public float spacing = 0.8f;
+
+    public bool alignToNormal = true;
+    public bool randomYRotation = true;
+    public Vector2 yRotationRange = new Vector2(0f, 360f);
+    public bool randomScale = true;
+    public Vector2 scaleRange = new Vector2(0.8f, 1.2f);
+
+    private bool isBrushActive;
+    private Vector3 lastSpawnPos;
+    private SerializedObject serializedObj;
+
+    [MenuItem("Tools/Object Brush")]
+    public static void ShowWindow()
+    {
+        GetWindow<ObjectBrushWindow>("Object Brush");
+    }
+
+    private void OnEnable()
+    {
+        serializedObj = new SerializedObject(this);
+        SceneView.duringSceneGui += OnSceneGUI;
+    }
+
+    private void OnDisable()
+    {
+        SceneView.duringSceneGui -= OnSceneGUI;
+    }
+
+    private void OnGUI()
+    {
+        serializedObj.Update();
+
+        EditorGUILayout.LabelField("Объекты и слои", EditorStyles.boldLabel);
+        EditorGUILayout.PropertyField(serializedObj.FindProperty("prefabs"), new GUIContent("Prefabs"), true);
+        parentContainer = (Transform)EditorGUILayout.ObjectField("Parent Container", parentContainer, typeof(Transform), true);
+        EditorGUILayout.PropertyField(serializedObj.FindProperty("paintLayerMask"), new GUIContent("Paint Layer Mask"));
+
+        EditorGUILayout.Space(8);
+        EditorGUILayout.LabelField("Настройки кисти", EditorStyles.boldLabel);
+        brushRadius = EditorGUILayout.Slider("Brush Radius", brushRadius, 0.1f, 20f);
+        spacing = EditorGUILayout.Slider("Spacing", spacing, 0.1f, 10f);
+
+        EditorGUILayout.Space(8);
+        EditorGUILayout.LabelField("Поворот и масштаб", EditorStyles.boldLabel);
+        alignToNormal = EditorGUILayout.Toggle("Align To Normal", alignToNormal);
+
+        randomYRotation = EditorGUILayout.Toggle("Random Y Rotation", randomYRotation);
+        if (randomYRotation)
+        {
+            EditorGUI.indentLevel++;
+            yRotationRange = EditorGUILayout.Vector2Field("Y Angle Range (Min/Max)", yRotationRange);
+            EditorGUI.indentLevel--;
+        }
+
+        randomScale = EditorGUILayout.Toggle("Random Scale", randomScale);
+        if (randomScale)
+        {
+            EditorGUI.indentLevel++;
+            scaleRange = EditorGUILayout.Vector2Field("Scale Range (Min/Max)", scaleRange);
+            EditorGUI.indentLevel--;
+        }
+
+        serializedObj.ApplyModifiedProperties();
+
+        EditorGUILayout.Space(12);
+        GUI.backgroundColor = isBrushActive ? Color.green : Color.white;
+        if (GUILayout.Button(isBrushActive ? "Brush: ON (Нажмите, чтобы выключить)" : "Brush: OFF (Нажмите, чтобы рисовать)", GUILayout.Height(32)))
+        {
+            isBrushActive = !isBrushActive;
+            SceneView.RepaintAll();
+        }
+        GUI.backgroundColor = Color.white;
+
+        EditorGUILayout.Space(6);
+        EditorGUILayout.HelpBox("ЛКМ — рисовать объектами\nShift + ЛКМ — ластик", MessageType.Info);
+    }
+
+    private void OnSceneGUI(SceneView sceneView)
+    {
+        if (!isBrushActive)
+            return;
+
+        Event e = Event.current;
+        HandleUtility.AddDefaultControl(GUIUtility.GetControlID(FocusType.Passive));
+
+        Ray ray = HandleUtility.GUIPointToWorldRay(e.mousePosition);
+        if (!Physics.Raycast(ray, out RaycastHit hit, Mathf.Infinity, paintLayerMask))
+            return;
+
+        bool isErasing = e.shift;
+
+        Handles.color = isErasing ? new Color(1f, 0.25f, 0.25f, 0.9f) : new Color(0.2f, 0.8f, 1f, 0.8f);
+        Handles.DrawWireDisc(hit.point, hit.normal, brushRadius);
+        sceneView.Repaint();
+
+        bool isClick = e.type == EventType.MouseDown && e.button == 0 && !e.alt;
+        bool isDrag = e.type == EventType.MouseDrag && e.button == 0 && !e.alt;
+
+        if (isErasing && (isClick || isDrag))
+        {
+            EraseObjects(hit.point);
+            e.Use();
+        }
+        else if (!isErasing && prefabs != null && prefabs.Length > 0)
+        {
+            if (isClick || (isDrag && Vector3.Distance(hit.point, lastSpawnPos) >= spacing))
+            {
+                SpawnObject(hit);
+                lastSpawnPos = hit.point;
+                e.Use();
+            }
+        }
+    }
+
+    private void SpawnObject(RaycastHit baseHit)
+    {
+        Vector2 randomCircle = Random.insideUnitCircle * brushRadius;
+        Vector3 tangent = Vector3.Cross(baseHit.normal, Vector3.up);
+        if (tangent.sqrMagnitude  toDelete = new HashSet<GameObject>();
+
+        if (parentContainer != null)
+        {
+            for (int i = 0; i < parentContainer.childCount; i++)
+            {
+                Transform child = parentContainer.GetChild(i);
+                if (Vector3.Distance(child.position, center) <= brushRadius)
+                    toDelete.Add(child.gameObject);
+            }
+        }
+        else if (prefabs != null)
+        {
+            HashSet<GameObject> prefabSet = new HashSet<GameObject>(prefabs);
+            Transform[] allTransforms = Object.FindObjectsOfType<Transform>();
+            foreach (Transform t in allTransforms)
+            {
+                if (Vector3.Distance(t.position, center) <= brushRadius)
+                {
+                    GameObject source = PrefabUtility.GetCorrespondingObjectFromSource(t.gameObject);
+                    if (source != null && prefabSet.Contains(source))
+                    {
+                        GameObject root = PrefabUtility.GetOutermostPrefabInstanceRoot(t.gameObject);
+                        toDelete.Add(root != null ? root : t.gameObject);
+                    }
+                }
+            }
+        }
+
+        foreach (GameObject obj in toDelete)
+        {
+            if (obj != null)
+                Undo.DestroyObjectImmediate(obj);
+        }
+    }
+}
